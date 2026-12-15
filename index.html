@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FieldNotes · Editorial studio</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1300px;padding:4vw;background:#f3f1e9;color:#183d37;font:16px/1.6 system-ui}
+header,nav,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:1px solid #abc;padding-bottom:14px}
+strong{font: bold 30px Georgia}small,label{font:bold 12px system-ui;letter-spacing:2px;text-transform:uppercase}
+main{display:grid;grid-template-columns: 4fr 5fr;gap:4vw;margin-top:36px}
+article{background:#fffefa;padding:9%;min-width:0;overflow-wrap:anywhere;box-shadow:0 8px 30px #132a2410}
+h1{font:normal clamp(30px,4vw,60px)/1.08 Georgia;letter-spacing:-1px}
+p,blockquote,pre{white-space:pre-wrap}p{font:20px/1.65 Georgia}
+blockquote{border-left:3px solid #b65a34;margin:26px 0;padding-left:20px;font:italic 24px Georgia;color:#994724}
+pre{background:#153830;color:#fff;padding:16px;border-radius:6px}
+button,input,textarea{font:inherit;padding:9px 12px;border:1px solid #bccbc2;border-radius:6px;background:white;color:inherit;max-width:100%}
+button{cursor:pointer;font-size:14px}button:hover,.primary{background:#184c40;color:white}
+textarea{width:100%;margin:7px 0 15px;resize:vertical}
+.row button{padding:2px 9px}label{margin-right:auto}output{display:block;padding:16px 0;color:#963f1e}
+@media(max-width:760px){main{grid-template-columns:100%}}
+</style>
+<header><strong>FieldNotes</strong><nav><small>Published</small><span id="posts"></span></nav></header>
+<main><section>
+<nav><input aria-label="Article slug" id="slug" value="publishing-basics"><button id="load">Load draft</button><button id="fresh">New</button></nav>
+<output id="status" role="status">Sample draft · Edit the blocks below</output>
+<div id="blocks"></div>
+<nav id="add"></nav><hr>
+<nav><button id="save">Save draft</button><button id="publish" class="primary">Publish saved draft</button></nav>
+</section><article><small id="mode">Draft preview</small><div id="view"></div></article></main>
+<script type="module">
+const byId=id=>document.getElementById(id)
+const slug=byId('slug'), status=byId('status')
+const tags={Hero:'h1',Paragraph:'p',Quote:'blockquote',Code:'pre'}
+let version=0, key='', dirty=true
+let blocks=[
+  {type:'Hero',text:'What happens when you hit publish?'},
+  {type:'Paragraph',text:'An editor can keep revising an article without changing the page readers see. The delivery API resolves a pointer to one saved revision.'},
+  {type:'Quote',text:'A draft is a possibility. A release is a decision.'},
+  {type:'Code',text:'GET /api/posts/publishing-basics'}
+]
+function element(tag,text) {
+  const el=document.createElement(tag)
+  el.textContent=text
+  return el
+}
+function button(title,action) {
+  const el=element('button',title)
+  el.onclick=async()=>{try {await action()} catch(e){status.textContent=e.message}}
+  return el
+}
+function render(list=blocks,mode='Draft preview') {
+  byId('mode').textContent=mode
+  byId('view').replaceChildren(...list.map(b=>element(tags[b.type],b.text)))
+}
+function changed(){
+  dirty=true
+  status.textContent='Unsaved changes'
+  render()
+}
+function edit(){
+  byId('blocks').replaceChildren(...blocks.map((b,i)=>{
+    const group=document.createElement('div'), row=document.createElement('div')
+    row.className='row'
+    const label=element('label',b.type)
+    label.htmlFor='field'+i
+    row.append(label)
+    if(i) row.append(button('Remove',()=>{blocks.splice(i,1);changed();edit()}))
+    const field=element('textarea',b.text)
+    field.id=label.htmlFor
+    field.rows=b.type==='Hero'?2:3
+    field.oninput=()=>{b.text=field.value;changed()}
+    group.append(row,field)
+    return group
+  }))
+  render()
+}
+for(const type of ['Paragraph','Quote','Code']){
+  byId('add').append(button('+ '+type,()=>{blocks.push({type,text:''});changed();edit()}))
+}
+async function api(path,data){
+  const response=await fetch('/api/'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+  const result=await response.json()
+  if(!response.ok) throw Error(result.error)
+  return result
+}
+function decode(doc){
+  return doc.placeholders.main.map(({componentName:type,dataSource})=>({
+    type,text:Object.values(doc.items[dataSource].fields)[0].value
+  }))
+}
+async function refresh(){
+  const posts=await api('posts')
+  byId('posts').replaceChildren(...posts.map(p=>button(p.slug,async()=>{
+    const doc=await api('posts/'+p.slug)
+    render(decode(doc),'Published · '+doc.slug+' · v'+doc.version)
+  })))
+}
+function bind(id,fn){
+  byId(id).onclick=async()=>{
+    const controls=document.querySelectorAll('button,input,textarea')
+    controls.forEach(c=>c.disabled=true)
+    try{await fn()}catch(e){status.textContent=e.message}
+    finally{controls.forEach(c=>c.disabled=false)}
+  }
+}
+slug.oninput=changed
+bind('fresh',()=>{
+  if(dirty && !confirm('Discard unsaved changes?'))return
+  blocks=[{type:'Hero',text:''}]
+  key=slug.value=''
+  version=0
+  changed();edit()
+})
+bind('load',async()=>{
+  if(dirty && !confirm('Replace the editor contents?'))return
+  const doc=await api('draft/'+encodeURIComponent(slug.value))
+  blocks=decode(doc)
+  key=doc.slug
+  version=doc.version
+  dirty=false
+  status.textContent='Loaded v'+version
+  edit()
+})
+bind('save',async()=>{
+  if(!/^[a-z0-9][a-z0-9-]{0,79}$/.test(slug.value))throw Error('Use a lowercase slug with letters, numbers and hyphens.')
+  const doc=await api('draft/'+slug.value,{version:key===slug.value?version:0,blocks})
+  version=doc.version
+  key=doc.slug
+  dirty=false
+  status.textContent='Saved '+key+' · v'+version
+  render()
+})
+bind('publish',async()=>{
+  if(dirty || !version || key!==slug.value) throw Error('Save changes before publishing')
+  await api('publish/'+key,{version})
+  status.textContent='Published '+key+' · v'+version
+  render(blocks,'Published · '+key+' · v'+version)
+  await refresh()
+})
+edit()
+refresh().catch(e=>status.textContent=e.message)
+</script></html>
